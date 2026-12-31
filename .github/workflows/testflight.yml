@@ -1,0 +1,168 @@
+name: TestFlight
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: Optional CFBundleVersion. Defaults to the workflow run number.
+        required: false
+        type: string
+
+jobs:
+  upload:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          set -euo pipefail
+          echo "Installed Xcode apps:"
+          ls -d /Applications/Xcode*.app
+          XCODE="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [[ -z "${XCODE}" ]]; then
+            echo "Xcode 26 is required. Apple rejects uploads built with older SDKs."
+            exit 1
+          fi
+          sudo xcode-select -s "${XCODE}"
+          xcodebuild -version
+          SDK="$(xcodebuild -version -sdk iphoneos SDKVersion)"
+          echo "iPhoneOS SDK ${SDK}"
+          case "${SDK}" in
+            26*|27*) ;;
+            *)
+              echo "Selected Xcode does not provide an iOS 26+ SDK."
+              exit 1
+              ;;
+          esac
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Resolve build number
+        id: build
+        run: |
+          set -euo pipefail
+          INPUT="${{ inputs.build_number }}"
+          if [[ -n "${INPUT}" ]]; then
+            BUILD="${INPUT}"
+          else
+            BUILD="${GITHUB_RUN_NUMBER}"
+          fi
+          echo "build_number=${BUILD}" >> "${GITHUB_OUTPUT}"
+          echo "Using build number ${BUILD}"
+
+      - name: Archive unsigned
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project Mahjong.xcodeproj \
+            -scheme Mahjong \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -archivePath build/Mahjong.xcarchive \
+            MARKETING_VERSION=1.0 \
+            CURRENT_PROJECT_VERSION="${{ steps.build.outputs.build_number }}" \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Write App Store Connect API key
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ASC_KEY_ID}" || -z "${ASC_PRIVATE_KEY}" ]]; then
+            echo "ASC_KEY_ID and ASC_PRIVATE_KEY secrets are required."
+            exit 1
+          fi
+          KEY_DIR="${RUNNER_TEMP}/appstoreconnect/private_keys"
+          mkdir -p "${KEY_DIR}" "${HOME}/.appstoreconnect/private_keys" "${HOME}/private_keys"
+          KEY_PATH="${KEY_DIR}/AuthKey_${ASC_KEY_ID}.p8"
+          if printf '%s' "${ASC_PRIVATE_KEY}" | grep -q "BEGIN"; then
+            printf '%s\n' "${ASC_PRIVATE_KEY}" > "${KEY_PATH}"
+          elif ! printf '%s' "${ASC_PRIVATE_KEY}" | base64 --decode > "${KEY_PATH}"; then
+            printf '%s' "${ASC_PRIVATE_KEY}" | base64 -D > "${KEY_PATH}"
+          fi
+          chmod 600 "${KEY_PATH}"
+          cp "${KEY_PATH}" "${HOME}/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          cp "${KEY_PATH}" "${HOME}/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          echo "ASC_KEY_PATH=${KEY_PATH}" >> "${GITHUB_ENV}"
+
+      - name: Export with App Store signing
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${ASC_ISSUER_ID}" || -z "${APPLE_TEAM_ID}" ]]; then
+            echo "ASC_ISSUER_ID and APPLE_TEAM_ID secrets are required."
+            exit 1
+          fi
+          cat > "${RUNNER_TEMP}/ExportOptions.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>method</key>
+  <string>app-store-connect</string>
+  <key>teamID</key>
+  <string>${APPLE_TEAM_ID}</string>
+  <key>signingStyle</key>
+  <string>automatic</string>
+  <key>uploadSymbols</key>
+  <true/>
+  <key>manageAppVersionAndBuildNumber</key>
+  <false/>
+  <key>destination</key>
+  <string>export</string>
+</dict>
+</plist>
+EOF
+          xcodebuild -exportArchive \
+            -archivePath build/Mahjong.xcarchive \
+            -exportPath build/export \
+            -exportOptionsPlist "${RUNNER_TEMP}/ExportOptions.plist" \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "${ASC_KEY_PATH}" \
+            -authenticationKeyID "${ASC_KEY_ID}" \
+            -authenticationKeyIssuerID "${ASC_ISSUER_ID}"
+
+      - name: Upload to TestFlight
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          IPA="$(find build/export -name '*.ipa' | head -n 1)"
+          if [[ -z "${IPA}" ]]; then
+            echo "Export did not produce an IPA."
+            exit 1
+          fi
+          if xcrun --find altool >/dev/null 2>&1; then
+            xcrun altool --upload-app \
+              --type ios \
+              --file "${IPA}" \
+              --apiKey "${ASC_KEY_ID}" \
+              --apiIssuer "${ASC_ISSUER_ID}"
+          else
+            xcrun iTMSTransporter -m upload \
+              -assetFile "${IPA}" \
+              -apiKey "${ASC_KEY_ID}" \
+              -apiIssuer "${ASC_ISSUER_ID}" \
+              -v informational
+          fi
+
+      - name: Remove API key
+        if: always()
+        run: |
+          rm -rf "${RUNNER_TEMP}/appstoreconnect" \
+            "${HOME}/.appstoreconnect/private_keys" \
+            "${HOME}/private_keys/AuthKey_"*.p8
