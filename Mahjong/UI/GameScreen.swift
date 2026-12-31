@@ -319,8 +319,10 @@ private struct BoardView: UIViewRepresentable {
         }
 
         func boardScene(_ scene: BoardScene, didTap tileID: Int) {
-            if case .blocked = model.tapTile(tileID) {
-                scene.playBlocked(tileID)
+            MainActor.assumeIsolated {
+                if case .blocked = model.tapTile(tileID) {
+                    scene.playBlocked(tileID)
+                }
             }
         }
     }
