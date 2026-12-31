@@ -1,6 +1,6 @@
 # Sakura Mahjong: Zen Garden
 
-Native iPhone mahjong solitaire. SwiftUI shell, SpriteKit board, iOS 17+, portrait only.
+Native iPhone mahjong solitaire. SwiftUI shell, SceneKit 3D board, iOS 17+, portrait only.
 
 Home-screen name: **Sakura Mahjong**. App Store name: **Sakura Mahjong: Zen Garden**.
 
@@ -31,7 +31,7 @@ python3 scripts/rebuild_logo.py
 python3 scripts/render_previews.py
 ```
 
-Pillow composites `previews/home_preview.png`, `previews/early_level_preview.png`, and `previews/level_250_preview.png` from the catalog art, using the same board scale and layer offset as the SpriteKit scene.
+Blender renders the same 3D tile, pedestal, camera, and lighting setup as the SceneKit scene. Pillow composites the garden backdrop and HUD into `previews/home_preview.png`, `previews/early_level_preview.png`, `previews/level_12_preview.png`, and `previews/level_250_preview.png`.
 
 ## TestFlight
 

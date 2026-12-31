@@ -1,4 +1,4 @@
-import SpriteKit
+import SceneKit
 import SwiftUI
 
 struct GameScreen: View {
@@ -7,15 +7,15 @@ struct GameScreen: View {
 
     var body: some View {
         ZStack {
-            GardenBackground(imageName: "bg_zen_garden")
+            Board3DView(model: model)
+                .ignoresSafeArea()
 
             VStack(spacing: 8) {
                 header
-                BoardView(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Spacer(minLength: 0)
                 controls
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 14)
             .padding(.bottom, 10)
 
             if paused {
@@ -39,7 +39,8 @@ struct GameScreen: View {
                 }
                 .transition(.opacity)
                 .onAppear {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 1_600_000_000)
                         model.statusMessage = nil
                     }
                 }
@@ -48,22 +49,13 @@ struct GameScreen: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            AssetIconButton(imageName: "btn_back", label: "Home", size: 50) {
-                model.leaveGame()
-            }
-            Spacer(minLength: 4)
-            VStack(spacing: 1) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(Theme.ink)
-                Text(model.session?.level.difficulty.label ?? "")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.difficultyColor(model.session?.level.difficulty ?? .normal))
-            }
-            .padding(.horizontal, 18)
-            .frame(height: 50)
-            .background { HUDPill() }
+        HStack(spacing: 10) {
+            Text(title)
+                .font(Theme.displayFont(16))
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 18)
+                .frame(height: 46)
+                .background { HUDPill() }
             Spacer(minLength: 4)
             HStack(spacing: 6) {
                 if let image = AssetLookup.image(named: "coin_icon") {
@@ -72,44 +64,66 @@ struct GameScreen: View {
                         .scaledToFit()
                         .frame(width: 24, height: 24)
                 }
-                Text("\(model.progress.coins)")
+                Text(coinText)
                     .font(.headline.monospacedDigit())
                     .foregroundStyle(Theme.ink)
+                Button {
+                    model.statusMessage = "Clear boards to earn coins"
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(Theme.jade, in: Circle())
+                }
+                .accessibilityLabel("How to earn coins")
             }
             .padding(.horizontal, 12)
-            .frame(minWidth: 92)
-            .frame(height: 50)
+            .frame(height: 46)
             .background { HUDPill() }
-            AssetIconButton(imageName: "btn_pause", label: "Pause", size: 50) {
+            Button {
                 paused = true
+            } label: {
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Theme.ink.opacity(0.82))
+                    .frame(width: 46, height: 46)
+                    .background { HUDPill() }
             }
+            .accessibilityLabel("Settings")
         }
         .padding(.top, 6)
     }
 
     private var title: String {
-        guard let session = model.session else { return "Sakura Mahjong" }
-        if session.level.isDaily { return "Daily" }
-        return "Level \(session.level.number)"
+        guard let session = model.session else { return "SAKURA" }
+        if session.level.isDaily { return "DAILY" }
+        return "LEVEL \(session.level.number)"
+    }
+
+    private var coinText: String {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        return formatter.string(from: NSNumber(value: model.progress.coins)) ?? "\(model.progress.coins)"
     }
 
     private var controls: some View {
         HStack(spacing: 10) {
             controlButton("btn_hint", label: "Hint", cost: Economy.hintCost) { model.hint() }
-            controlButton("btn_undo", label: "Undo", cost: nil) { model.undo() }
             controlButton("btn_shuffle", label: "Shuffle", cost: Economy.shuffleCost) { model.shuffle() }
+            controlButton("btn_undo", label: "Undo", cost: nil) { model.undo() }
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 16)
         .padding(.vertical, 12)
         .background {
-            RoundedRectangle(cornerRadius: 32, style: .continuous)
+            RoundedRectangle(cornerRadius: 36, style: .continuous)
                 .fill(.ultraThinMaterial)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 32, style: .continuous)
-                        .fill(Theme.ivory.opacity(0.42))
+                    RoundedRectangle(cornerRadius: 36, style: .continuous)
+                        .fill(Theme.ivory.opacity(0.38))
                 }
                 .overlay {
-                    RoundedRectangle(cornerRadius: 32, style: .continuous)
+                    RoundedRectangle(cornerRadius: 36, style: .continuous)
                         .stroke(Color.white.opacity(0.55), lineWidth: 1)
                 }
                 .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
@@ -118,48 +132,22 @@ struct GameScreen: View {
 
     private func controlButton(_ imageName: String, label: String, cost: Int?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            ZStack(alignment: .topTrailing) {
-                ZStack(alignment: .bottom) {
-                    if let image = AssetLookup.image(named: imageName) {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 92, height: 92)
-                    }
-                    Text(label)
-                        .font(Theme.displayFont(13))
-                        .foregroundStyle(Theme.ivory)
-                        .shadow(color: .black.opacity(0.55), radius: 1.2, y: 1)
-                        .padding(.bottom, 10)
+            ZStack(alignment: .bottom) {
+                if let image = AssetLookup.image(named: imageName) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 96, height: 96)
                 }
-                if let cost {
-                    costBadge(cost)
-                        .offset(x: 6, y: -4)
-                }
+                Text(label)
+                    .font(Theme.displayFont(14))
+                    .foregroundStyle(Theme.ivory)
+                    .shadow(color: .black.opacity(0.55), radius: 1.2, y: 1)
+                    .padding(.bottom, 11)
             }
             .frame(maxWidth: .infinity)
         }
         .accessibilityLabel(cost.map { "\(label), \($0) coins" } ?? "\(label), free")
-    }
-
-    private func costBadge(_ cost: Int) -> some View {
-        HStack(spacing: 3) {
-            if let image = AssetLookup.image(named: "coin_icon") {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 12, height: 12)
-            }
-            Text("\(cost)")
-                .font(.caption2.weight(.bold).monospacedDigit())
-        }
-        .foregroundStyle(Theme.ink)
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(Theme.gold, in: Capsule())
-        .overlay {
-            Capsule().stroke(Theme.walnut.opacity(0.35), lineWidth: 0.8)
-        }
     }
 
     private var pauseOverlay: some View {
@@ -172,6 +160,11 @@ struct GameScreen: View {
                 .padding(.horizontal, 28)
                 .padding(.vertical, 12)
                 .background(Theme.jade, in: Capsule())
+            Button("Settings") {
+                paused = false
+                model.showSettings = true
+            }
+            .foregroundStyle(Theme.ink)
             Button("Home") {
                 paused = false
                 model.leaveGame()
@@ -263,32 +256,43 @@ struct GameScreen: View {
     }
 }
 
-private struct BoardView: UIViewRepresentable {
+private struct Board3DView: UIViewRepresentable {
     @ObservedObject var model: AppModel
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
     }
 
-    func makeUIView(context: Context) -> SKView {
-        let view = SKView()
+    func makeUIView(context: Context) -> SCNView {
+        let view = BoardSCNView()
         view.preferredFramesPerSecond = 120
-        view.ignoresSiblingOrder = true
-        view.allowsTransparency = true
+        view.antialiasingMode = .multisampling4X
+        view.autoenablesDefaultLighting = false
+        view.allowsCameraControl = false
         view.backgroundColor = .clear
-        view.isMultipleTouchEnabled = false
+        view.isPlaying = true
 
-        let scene = BoardScene(size: CGSize(width: 390, height: 640))
-        scene.scaleMode = .resizeFill
+        let scene = Board3DScene()
         scene.boardDelegate = context.coordinator
+        view.scene = scene
+        view.pointOfView = scene.cameraNode
         context.coordinator.scene = scene
-        view.presentScene(scene)
+        context.coordinator.view = view
+        view.onLayout = { [weak scene] size in
+            MainActor.assumeIsolated {
+                scene?.resize(to: size)
+            }
+        }
+
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
+        view.addGestureRecognizer(tap)
         return view
     }
 
-    func updateUIView(_ view: SKView, context: Context) {
+    func updateUIView(_ view: SCNView, context: Context) {
         context.coordinator.model = model
         guard let session = model.session, let scene = context.coordinator.scene else { return }
+        scene.resize(to: view.bounds.size)
         let signature = BoardSignature(session: session, hint: model.hintPair)
         if context.coordinator.signature != signature {
             let previous = context.coordinator.signature
@@ -309,22 +313,43 @@ private struct BoardView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, BoardSceneDelegate {
+    @MainActor
+    final class Coordinator: NSObject, Board3DSceneDelegate {
         var model: AppModel
-        var scene: BoardScene?
+        var scene: Board3DScene?
+        weak var view: SCNView?
         var signature: BoardSignature?
 
         init(model: AppModel) {
             self.model = model
         }
 
-        func boardScene(_ scene: BoardScene, didTap tileID: Int) {
+        @objc func handleTap(_ gesture: UITapGestureRecognizer) {
+            MainActor.assumeIsolated {
+                guard let view, let scene else { return }
+                let point = gesture.location(in: view)
+                if let tileID = scene.tileID(at: point, in: view) {
+                    boardScene(scene, didTap: tileID)
+                }
+            }
+        }
+
+        func boardScene(_ scene: Board3DScene, didTap tileID: Int) {
             MainActor.assumeIsolated {
                 if case .blocked = model.tapTile(tileID) {
                     scene.playBlocked(tileID)
                 }
             }
         }
+    }
+}
+
+private final class BoardSCNView: SCNView {
+    var onLayout: ((CGSize) -> Void)?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?(bounds.size)
     }
 }
 

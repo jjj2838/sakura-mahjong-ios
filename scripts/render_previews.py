@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Composite home and gameplay preview renders from catalog art.
+"""Composite home and 3D gameplay previews at iPhone resolution.
 
-Phone frame is 430×932 pt at 3x (1290×2796). HUD, action bar, and board
-framing follow the SwiftUI / SpriteKit layout, including BoardMetrics.
+Gameplay boards are rendered in Blender with the same geometry, camera, and
+lighting numbers as the SceneKit scene, then the garden backdrop and HUD are
+composited on top.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import subprocess
 from pathlib import Path
 
@@ -19,23 +19,12 @@ ASSETS = ROOT / "Mahjong" / "Assets.xcassets"
 OUT = ROOT / "previews"
 FONT = ROOT / "scripts" / "fonts" / "Cinzel-Bold.ttf"
 FONT_REG = ROOT / "scripts" / "fonts" / "Cinzel-Regular.ttf"
+CACHE = Path("/tmp/sakura-3d-cache")
 
-# 430×932 pt @3x, matching a tall portrait iPhone.
 SCALE = 3
 W, H = 430 * SCALE, 932 * SCALE
 SAFE_TOP = 59 * SCALE
 SAFE_BOTTOM = 34 * SCALE
-
-# Keep these in lockstep with Mahjong/Game/BoardMetrics.swift.
-BODY_ASPECT = 843 / 600
-ROW_GAP = 0.012
-LAYER_SHIFT_X = 0.20
-LAYER_SHIFT_Y = 0.17
-SIDE_PADDING = 4 * SCALE
-VERTICAL_PADDING = 6 * SCALE
-SHADOW_PAD = 0.08
-BODY_WIDTH_FRACTION = 600 / 792
-CANVAS_ASPECT = 1035 / 792
 
 INK = (56, 32, 18)
 JADE = (72, 120, 88)
@@ -81,7 +70,12 @@ def cover(path: Path) -> Image.Image:
 
 
 def pill(width: int, height: int) -> Image.Image:
-    return fit(asset("hud_pill"), width=width, height=height)
+    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+    radius = height // 2
+    draw.rounded_rectangle((0, 0, width - 1, height - 1), radius=radius, fill=(255, 250, 242, 168))
+    draw.rounded_rectangle((1, 1, width - 2, height - 2), radius=radius - 1, outline=(255, 255, 255, 190), width=max(2, height // 18))
+    return image
 
 
 def text(
@@ -107,92 +101,64 @@ def dump_board(level: int) -> dict:
     return json.loads(raw)
 
 
-def compose_tile(face_asset: str, canvas_w: int, dim: bool = False, layer: int = 0) -> Image.Image:
-    canvas_h = int(round(canvas_w * CANVAS_ASPECT))
-    shadow = fit(asset("tile_shadow"), width=canvas_w, height=canvas_h)
-    base = fit(asset("tile_base"), width=canvas_w, height=canvas_h)
-    face = fit(asset(face_asset), width=canvas_w, height=canvas_h)
-    pad_x, pad_y = max(8, canvas_w // 18), max(10, canvas_h // 16)
-    tile = Image.new("RGBA", (canvas_w + pad_x * 2, canvas_h + pad_y * 2), (0, 0, 0, 0))
-
-    shadow_alpha = 0.42 if layer == 0 else 0.78
-    shadow = shadow.copy()
-    red, green, blue, alpha = shadow.split()
-    alpha = alpha.point(lambda value: int(value * shadow_alpha))
-    shadow = Image.merge("RGBA", (red, green, blue, alpha))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(radius=max(1, canvas_w // 64)))
-    tile.alpha_composite(shadow, (pad_x + int(canvas_w * 0.042), pad_y + int(canvas_h * 0.068)))
-    tile.alpha_composite(base, (pad_x, pad_y))
-    tile.alpha_composite(face, (pad_x, pad_y))
-    if dim:
-        red, green, blue, alpha = tile.split()
-        alpha = alpha.point(lambda value: int(value * 0.82))
-        tile = Image.merge("RGBA", (red, green, blue, alpha))
-    tile.info["pad"] = (pad_x, pad_y)
-    return tile
-
-
-def unit_center(tile: dict) -> tuple[float, float]:
-    # Body-width units. Y grows upward, matching SpriteKit.
-    x = tile["x"] / 2 - tile["z"] * LAYER_SHIFT_X
-    y = -tile["y"] / 2 * BODY_ASPECT * (1 + ROW_GAP) + tile["z"] * LAYER_SHIFT_Y * BODY_ASPECT
-    return x, y
+def matching_highlight(board: dict) -> list[int]:
+    free = [tile for tile in board["tiles"] if tile.get("free")]
+    best: tuple[int, list[int]] | None = None
+    for i, first in enumerate(free):
+        for second in free[i + 1 :]:
+            same = first["face"] == second["face"] or (
+                first["face"].startswith("flower-") and second["face"].startswith("flower-")
+            ) or (
+                first["face"].startswith("season-") and second["face"].startswith("season-")
+            )
+            if not same:
+                continue
+            # Prefer a visible front pair, like the concept's glowing tiles.
+            # Prefer a neighboring front pair near the middle, like the concept.
+            mid_x = sum(tile["x"] for tile in free) / max(1, len(free))
+            adjacent = abs(first["x"] - second["x"]) <= 2 and abs(first["y"] - second["y"]) <= 2
+            front = min(first["y"], second["y"])
+            score = (
+                front * 20
+                + (first["y"] + second["y"]) * 2
+                - abs((first["x"] + second["x"]) / 2 - mid_x) * 2
+                - abs(first["x"] - second["x"]) * 0.4
+            )
+            if best is None or score > best[0]:
+                best = (score, [first["id"], second["id"]])
+    return best[1] if best else []
 
 
-def board_layout(tiles: list[dict], area: tuple[int, int, int, int]) -> dict:
-    left, top, right, bottom = area
-    scene_w = max(1, right - left)
-    scene_h = max(1, bottom - top)
-    available_width = max(1, scene_w - SIDE_PADDING * 2)
-    available_height = max(1, scene_h - VERTICAL_PADDING * 2)
-    half_height = BODY_ASPECT / 2
-
-    min_x = min_y = float("inf")
-    max_x = max_y = float("-inf")
-    for tile in tiles:
-        cx, cy = unit_center(tile)
-        min_x = min(min_x, cx - 0.5)
-        max_x = max(max_x, cx + 0.5)
-        min_y = min(min_y, cy - half_height)
-        max_y = max(max_y, cy + half_height)
-
-    span_x = max(0.001, max_x - min_x + SHADOW_PAD)
-    span_y = max(0.001, max_y - min_y + SHADOW_PAD)
-    body_w = max(28, min(available_width / span_x, available_height / span_y))
-    canvas_w = body_w / BODY_WIDTH_FRACTION
-    return {
-        "body_w": body_w,
-        "canvas_w": canvas_w,
-        "origin_x": -((min_x + max_x) / 2) * body_w,
-        "origin_y": -((min_y + max_y) / 2) * body_w,
-        "scene_w": scene_w,
-        "scene_h": scene_h,
-        "left": left,
-        "top": top,
-        "span_x": span_x,
-        "span_y": span_y,
-    }
-
-
-def tile_center(tile: dict, layout: dict) -> tuple[float, float]:
-    # SpriteKit y grows upward; preview y grows downward.
-    unit_x, unit_y = unit_center(tile)
-    scene_x = layout["origin_x"] + unit_x * layout["body_w"]
-    scene_y = layout["origin_y"] + unit_y * layout["body_w"]
-    preview_x = layout["left"] + layout["scene_w"] / 2 + scene_x
-    preview_y = layout["top"] + layout["scene_h"] / 2 - scene_y
-    return preview_x, preview_y
+def render_board_3d(board: dict, highlight: list[int], engine: str, samples: int) -> Image.Image:
+    CACHE.mkdir(parents=True, exist_ok=True)
+    board_path = CACHE / f"board_{board['level']}.json"
+    board_path.write_text(json.dumps(board))
+    subprocess.check_call(["python3", str(ROOT / "scripts" / "prepare_3d_textures.py"), str(board_path)])
+    out = CACHE / f"board_{board['level']}.png"
+    cmd = [
+        "blender", "-b", "-P", str(ROOT / "scripts" / "render_board_3d.py"), "--",
+        "--board", str(board_path),
+        "--out", str(out),
+        "--width", str(W),
+        "--height", str(H),
+        "--samples", str(samples),
+        "--engine", engine,
+    ]
+    if highlight:
+        cmd.extend(["--highlight", ",".join(str(i) for i in highlight)])
+    subprocess.check_call(cmd)
+    return Image.open(out).convert("RGBA")
 
 
 def draw_sun(canvas: Image.Image, cx: int, cy: int, radius: int) -> None:
     overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     for angle in range(0, 360, 45):
-        rad = angle * math.pi / 180
-        x0 = cx + int((radius + 6) * math.cos(rad))
-        y0 = cy + int((radius + 6) * math.sin(rad))
-        x1 = cx + int((radius + 16) * math.cos(rad))
-        y1 = cy + int((radius + 16) * math.sin(rad))
+        rad = angle * 3.1415926535 / 180
+        x0 = cx + int((radius + 6) * __import__("math").cos(rad))
+        y0 = cy + int((radius + 6) * __import__("math").sin(rad))
+        x1 = cx + int((radius + 16) * __import__("math").cos(rad))
+        y1 = cy + int((radius + 16) * __import__("math").sin(rad))
         draw.line((x0, y0, x1, y1), fill=(232, 168, 72, 255), width=5)
     draw.ellipse((cx - radius, cy - radius, cx + radius, cy + radius), fill=(242, 196, 86, 255))
     canvas.alpha_composite(overlay)
@@ -214,6 +180,14 @@ def cost_badge(cost: int) -> Image.Image:
     coin = fit(asset("coin_icon"), height=pt(12))
     badge.alpha_composite(coin, (pt(4), (badge.height - coin.height) // 2))
     text(draw, (pt(22), badge.height // 2), str(cost), pt(11), INK)
+    return badge
+
+
+def plus_badge() -> Image.Image:
+    badge = Image.new("RGBA", (pt(22), pt(22)), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(badge)
+    draw.ellipse((0, 0, badge.width - 1, badge.height - 1), fill=(72, 158, 108, 255))
+    text(draw, (badge.width // 2, badge.height // 2), "+", pt(14), (255, 255, 255))
     return badge
 
 
@@ -264,78 +238,109 @@ def render_home() -> Image.Image:
     return canvas
 
 
-def render_gameplay(board: dict) -> Image.Image:
-    canvas = cover(ASSETS / "bg_zen_garden.imageset" / "bg_zen_garden.png")
+def composite_hud(canvas: Image.Image, board: dict) -> Image.Image:
     draw = ImageDraw.Draw(canvas)
-
-    hud_h = pt(50)
-    side = pt(12)
+    hud_h = pt(46)
+    side = pt(14)
     header_top = SAFE_TOP + pt(6)
-    paste(canvas, fit(asset("btn_back"), height=hud_h), (side, header_top))
-    paste(canvas, fit(asset("btn_pause"), height=hud_h), (W - side - hud_h, header_top))
 
-    coin_w = pt(92)
-    coins_x = W - side - hud_h - pt(8) - coin_w
+    title = "DAILY" if board.get("daily") else f"LEVEL {board['level']}"
+    title_w = pt(128)
+    paste(canvas, pill(title_w, hud_h), (side, header_top))
+    text(draw, (side + title_w // 2, header_top + hud_h // 2), title, pt(15), INK)
+
+    settings = hud_h
+    gear = Image.new("RGBA", (settings, settings), (0, 0, 0, 0))
+    gear_draw = ImageDraw.Draw(gear)
+    gear_draw.ellipse((0, 0, settings - 1, settings - 1), fill=(255, 250, 242, 176), outline=(255, 255, 255, 200), width=max(2, settings // 18))
+    cx = cy = settings // 2
+    outer = pt(11)
+    inner = pt(7)
+    hole = pt(3.4)
+    teeth = []
+    import math
+    for i in range(16):
+        angle = i * math.pi / 8
+        radius = outer if i % 2 == 0 else inner
+        teeth.append((cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
+    gear_draw.polygon(teeth, fill=INK)
+    gear_draw.ellipse((cx - hole, cy - hole, cx + hole, cy + hole), fill=(255, 250, 242, 230))
+    paste(canvas, gear, (W - side - settings, header_top))
+
+    coin_w = pt(148)
+    coins_x = W - side - settings - pt(8) - coin_w
     paste(canvas, pill(coin_w, hud_h), (coins_x, header_top))
-    paste(canvas, fit(asset("coin_icon"), height=pt(26)), (coins_x + pt(14), header_top + (hud_h - pt(26)) // 2))
-    text(draw, (coins_x + pt(48), header_top + hud_h // 2), "60", pt(17), INK, anchor="lm")
+    paste(canvas, fit(asset("coin_icon"), height=pt(24)), (coins_x + pt(12), header_top + (hud_h - pt(24)) // 2))
+    coins = "2,450" if board.get("level") == 12 else "60"
+    text(draw, (coins_x + pt(42), header_top + hud_h // 2), coins, pt(16), INK, anchor="lm")
+    paste(canvas, plus_badge(), (coins_x + coin_w - pt(30), header_top + (hud_h - pt(22)) // 2))
 
-    gap_left = side + hud_h + pt(8)
-    gap_right = coins_x - pt(8)
-    title_w = min(pt(168), max(pt(120), gap_right - gap_left))
-    title_x = gap_left + (gap_right - gap_left - title_w) // 2
-    paste(canvas, pill(title_w, hud_h), (title_x, header_top))
-    title_cx = title_x + title_w // 2
-    text(draw, (title_cx, header_top + pt(18)), f"Level {board['level']}", pt(16), INK)
-    difficulty = board["difficulty"]
-    diff_color = JADE if difficulty == "Normal" else ((196, 92, 56) if difficulty == "Hard" else (168, 72, 96))
-    text(draw, (title_cx, header_top + pt(34)), difficulty, pt(11), diff_color)
-
-    icon = pt(92)
-    bar_pad_y = pt(14)
+    icon = pt(96)
+    bar_pad_y = pt(12)
     bar_h = bar_pad_y * 2 + icon
     bar_w = W - side * 2
     bar_x = side
     bar_y = H - SAFE_BOTTOM - pt(10) - bar_h
     paste(canvas, frosted_bar(bar_w, bar_h), (bar_x, bar_y))
-    labels = (("btn_hint", "Hint", 6), ("btn_undo", "Undo", None), ("btn_shuffle", "Shuffle", 10))
+    labels = (("btn_hint", "Hint"), ("btn_shuffle", "Shuffle"), ("btn_undo", "Undo"))
     slot = bar_w / 3
-    for index, (name, label, cost) in enumerate(labels):
+    for index, (name, label) in enumerate(labels):
         cx = int(bar_x + slot * index + slot / 2)
         icon_img = fit(asset(name), height=icon)
         paste(canvas, icon_img, (cx, bar_y + bar_pad_y + icon // 2), center=True)
-        if cost is not None:
-            badge = cost_badge(cost)
-            paste(canvas, badge, (cx + pt(24), bar_y + bar_pad_y - pt(2)))
         label_y = bar_y + bar_pad_y + icon - pt(16)
-        text(draw, (cx + 1, label_y + 1), label, pt(13), (42, 24, 12))
-        text(draw, (cx, label_y), label, pt(13), IVORY)
-
-    tiles = board["tiles"]
-    play_top = header_top + hud_h + pt(8)
-    play_bottom = bar_y - pt(8)
-    play_area = (side, play_top, W - side, play_bottom)
-    layout = board_layout(tiles, play_area)
-    canvas_w = int(round(layout["canvas_w"]))
-    canvas_h = int(round(canvas_w * CANVAS_ASPECT))
-
-    ordered = sorted(tiles, key=lambda tile: (tile["z"], tile["y"], tile["x"]))
-    sprites: dict[tuple[str, bool, int], Image.Image] = {}
-    for tile in ordered:
-        key = (tile["asset"], not tile["free"], tile["z"])
-        if key not in sprites:
-            sprites[key] = compose_tile(tile["asset"], canvas_w, dim=not tile["free"], layer=tile["z"])
-        sprite = sprites[key]
-        pad_x, pad_y = sprite.info["pad"]
-        cx, cy = tile_center(tile, layout)
-        paste(canvas, sprite, (int(round(cx - canvas_w / 2 - pad_x)), int(round(cy - canvas_h / 2 - pad_y))))
-
-    print(
-        f"level {board['level']} body_w={layout['body_w']:.1f}px "
-        f"span={layout['span_x']:.2f}x{layout['span_y']:.2f} "
-        f"play={play_area[2]-play_area[0]}x{play_area[3]-play_area[1]}"
-    )
+        text(draw, (cx + 1, label_y + 1), label, pt(14), (42, 24, 12))
+        text(draw, (cx, label_y), label, pt(14), IVORY)
     return canvas
+
+
+def fade_sand_horizon(rendered: Image.Image) -> Image.Image:
+    """Let the garden sky and trees show above the 3D sand plane."""
+    image = rendered.copy()
+    alpha = image.split()[-1]
+    bbox = alpha.getbbox()
+    if bbox is None:
+        return image
+    # Find the first mostly-opaque row, then fade a band above the pedestal.
+    pixels = image.load()
+    top = bbox[1]
+    fade = max(80, int(image.height * 0.08))
+    start = max(0, top)
+    end = min(image.height, start + fade)
+    for y in range(start, end):
+        factor = (y - start) / fade
+        for x in range(image.width):
+            r, g, b, a = pixels[x, y]
+            if a == 0:
+                continue
+            pixels[x, y] = (r, g, b, int(a * factor))
+    return image
+
+
+def bloom_gold(rendered: Image.Image) -> Image.Image:
+    """Soft gold bloom around highlighted tiles, matching the concept halo."""
+    import numpy as np
+
+    arr = np.asarray(rendered).astype(np.int16)
+    r, g, b, a = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2], arr[:, :, 3]
+    gold = (a > 20) & (r > 190) & (g > 140) & (b < 170) & (r > b + 40)
+    if not gold.any():
+        return rendered
+    mask = np.clip((r - b) * 1.4, 0, 255).astype(np.uint8)
+    mask[~gold] = 0
+    glow = Image.new("RGBA", rendered.size, (255, 206, 84, 0))
+    glow.putalpha(Image.fromarray(mask, mode="L").filter(ImageFilter.GaussianBlur(radius=max(8, rendered.width // 70))))
+    out = rendered.copy()
+    out.alpha_composite(glow)
+    return out
+
+
+def render_gameplay(board: dict, engine: str = "CYCLES", samples: int = 48) -> Image.Image:
+    highlight = matching_highlight(board) if board.get("level") in (1, 12) else []
+    rendered = bloom_gold(render_board_3d(board, highlight, engine=engine, samples=samples))
+    canvas = cover(ASSETS / "bg_zen_garden.imageset" / "bg_zen_garden.png")
+    canvas.alpha_composite(rendered)
+    return composite_hud(canvas, board)
 
 
 def save_preview(image: Image.Image, name: str) -> Path:
@@ -349,22 +354,34 @@ def save_preview(image: Image.Image, name: str) -> Path:
 
 
 def main() -> None:
-    home = render_home()
-    early = dump_board(1)
-    mid = dump_board(250)
-    home_path = save_preview(home, "home_preview.png")
-    early_path = save_preview(render_gameplay(early), "early_level_preview.png")
-    mid_path = save_preview(render_gameplay(mid), "level_250_preview.png")
-    save_preview(Image.open(early_path), "gameplay_preview.png")
-    logo = Image.open(ASSETS / "logo_title.imageset" / "logo_title.png")
-    logo.save(Path("/opt/cursor/artifacts") / "logo_title.png")
-    print(f"wrote {home_path}")
-    print(f"wrote {early_path}")
-    print(f"wrote {mid_path}")
-    print(f"early level {early['level']} tiles {len(early['tiles'])} layout {early['layout']}")
-    print(f"mid level {mid['level']} tiles {len(mid['tiles'])} layout {mid['layout']}")
-    faces = {tile["face"] for tile in early["tiles"]}
-    print("early faces", " ".join(sorted(faces)))
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--engine", default="CYCLES")
+    parser.add_argument("--samples", type=int, default=48)
+    parser.add_argument("--levels", default="1,12,250")
+    parser.add_argument("--skip-home", action="store_true")
+    parser.add_argument("--scale", type=float, default=1.0)
+    args = parser.parse_args()
+    global W, H, SAFE_TOP, SAFE_BOTTOM, SCALE
+    if args.scale != 1.0:
+        SCALE = max(1, int(round(3 * args.scale)))
+        W, H = 430 * SCALE, 932 * SCALE
+        SAFE_TOP = 59 * SCALE
+        SAFE_BOTTOM = 34 * SCALE
+
+    if not args.skip_home:
+        home_path = save_preview(render_home(), "home_preview.png")
+        print(f"wrote {home_path}")
+
+    names = {1: "early_level_preview.png", 12: "level_12_preview.png", 250: "level_250_preview.png"}
+    for level in [int(part) for part in args.levels.split(",") if part]:
+        board = dump_board(level)
+        image = render_gameplay(board, engine=args.engine, samples=args.samples)
+        path = save_preview(image, names.get(level, f"level_{level}_preview.png"))
+        if level == 1:
+            save_preview(image, "gameplay_preview.png")
+        print(f"wrote {path} layout={board['layout']} tiles={len(board['tiles'])}")
 
 
 if __name__ == "__main__":

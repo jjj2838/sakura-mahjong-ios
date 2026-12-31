@@ -12,7 +12,8 @@ enum LayoutCatalog {
     ]
 
     static func layout(id: String) -> BoardLayout {
-        all.first { $0.id == id } ?? moonPond
+        if id == zenPyramid.id { return zenPyramid }
+        return all.first { $0.id == id } ?? moonPond
     }
 
     static func layouts(in band: LayoutBand) -> [BoardLayout] {
@@ -116,6 +117,24 @@ enum LayoutCatalog {
         rect(x: 0, y: 8, columns: 4, rows: 2, z: 0),
         rect(x: 2, y: 2, columns: 2, rows: 2, z: 1),
         rect(x: 6, y: 6, columns: 2, rows: 2, z: 1),
+    ])
+
+    /// Showcase pyramid used by level 12, matching the approved garden screenshot.
+    /// Kept out of `all` so the seeded campaign pool stays stable.
+    static let zenPyramid = layout(id: "zen-pyramid", name: "Zen Pyramid", band: .medium, [
+        centeredRow(count: 1, y: 0, z: 0, centerX: 8),
+        centeredRow(count: 3, y: 2, z: 0, centerX: 8),
+        centeredRow(count: 4, y: 4, z: 0, centerX: 8),
+        centeredRow(count: 5, y: 6, z: 0, centerX: 8),
+        centeredRow(count: 6, y: 8, z: 0, centerX: 8),
+        centeredRow(count: 7, y: 10, z: 0, centerX: 8),
+        centeredRow(count: 8, y: 12, z: 0, centerX: 8),
+        centeredRow(count: 2, y: 4, z: 1, centerX: 8),
+        centeredRow(count: 3, y: 6, z: 1, centerX: 8),
+        centeredRow(count: 4, y: 8, z: 1, centerX: 8),
+        centeredRow(count: 5, y: 10, z: 1, centerX: 8),
+        centeredRow(count: 2, y: 6, z: 2, centerX: 8),
+        centeredRow(count: 2, y: 8, z: 2, centerX: 8),
     ])
 
     static let smallPyramid = layout(id: "small-pyramid", name: "Small Pyramid", band: .small, [

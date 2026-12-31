@@ -51,14 +51,15 @@ struct GardenBackground: View {
 
 struct HUDPill: View {
     var body: some View {
-        Group {
-            if let image = AssetLookup.image(named: "hud_pill") {
-                Image(uiImage: image)
-                    .resizable()
-            } else {
-                Capsule().fill(Theme.ivory.opacity(0.88))
+        Capsule()
+            .fill(.ultraThinMaterial)
+            .overlay {
+                Capsule().fill(Color.white.opacity(0.42))
             }
-        }
+            .overlay {
+                Capsule().stroke(Color.white.opacity(0.72), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
     }
 }
 

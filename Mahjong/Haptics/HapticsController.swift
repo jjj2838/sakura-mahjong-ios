@@ -1,6 +1,7 @@
 import UIKit
 
 /// Pre-creates generators and calls prepare() so the first tap is not late.
+@MainActor
 final class HapticsController {
     private let light = UIImpactFeedbackGenerator(style: .light)
     private let medium = UIImpactFeedbackGenerator(style: .medium)

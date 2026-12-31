@@ -180,7 +180,7 @@ struct LevelSelectView: View {
     private func scrollToCurrent(_ proxy: ScrollViewProxy) {
         let current = model.progress.currentLevel
         guard LevelCatalog.chapter(for: current) == chapter else { return }
-        DispatchQueue.main.async {
+        Task { @MainActor in
             proxy.scrollTo(current, anchor: .center)
         }
     }

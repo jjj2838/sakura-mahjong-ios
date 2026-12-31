@@ -50,7 +50,7 @@ enum LevelCatalog {
         let pace = pace(for: number)
         let difficulty = difficulty(for: number, pace: pace)
         let layout = openingLayout(for: number) ?? chooseLayout(number: number, difficulty: difficulty, pace: pace)
-        let faces = faceCount(for: number, difficulty: difficulty, pace: pace, layout: layout)
+        let faces = number == 12 ? 26 : faceCount(for: number, difficulty: difficulty, pace: pace, layout: layout)
         return LevelDefinition(
             number: number,
             layoutID: layout.id,
@@ -94,6 +94,7 @@ enum LevelCatalog {
         case 1: return LayoutCatalog.smallPyramid
         case 2: return LayoutCatalog.moonPond
         case 3: return LayoutCatalog.stoneSteps
+        case 12: return LayoutCatalog.zenPyramid
         default: return nil
         }
     }

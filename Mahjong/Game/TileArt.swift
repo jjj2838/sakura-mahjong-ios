@@ -1,83 +1,33 @@
-import SpriteKit
 import UIKit
 
-/// Layered tile art on the 792×1035 canvas. Catalog PNGs win when present.
+/// Tile face art on the 792×1035 canvas. Catalog PNGs win when present.
 enum TileArt {
     static let canvasSize = CGSize(width: 792, height: 1035)
     /// Opaque body inside the canvas, inset 96px: (96, 96, 696, 939).
     static let bodyInset = CGRect(x: 96, y: 96, width: 600, height: 843)
-    static let bodySize = CGSize(width: 60, height: 84)
 
-    static var canvasAspect: CGFloat { canvasSize.height / canvasSize.width }
-    static var bodyWidthFraction: CGFloat { bodyInset.width / canvasSize.width }
-    static var bodyHeightFraction: CGFloat { bodyInset.height / canvasSize.height }
+    private static var topCache: [String: UIImage] = [:]
 
-    static func canvasSize(forBodyWidth width: CGFloat) -> CGSize {
-        let canvasWidth = width / bodyWidthFraction
-        return CGSize(width: canvasWidth, height: canvasWidth * canvasAspect)
-    }
-
-    static func shadowTexture() -> SKTexture {
-        if let texture = AssetLookup.texture(named: "tile_shadow") { return texture }
-        return SKTexture(image: drawShadow())
-    }
-
-    static func baseTexture() -> SKTexture {
-        if let texture = AssetLookup.texture(named: "tile_base") { return texture }
-        return SKTexture(image: drawBody(selected: false))
-    }
-
-    static func highlightTexture() -> SKTexture {
-        if let texture = AssetLookup.texture(named: "tile_highlight") { return texture }
-        return SKTexture(image: drawHighlight())
-    }
-
-    static func faceTexture(faceID: String) -> SKTexture {
-        if let asset = FaceCatalog.byID[faceID]?.assetName, let texture = AssetLookup.texture(named: asset) {
-            return texture
+    static func faceImage(faceID: String) -> UIImage {
+        if let asset = FaceCatalog.byID[faceID]?.assetName, let image = AssetLookup.image(named: asset) {
+            return image
         }
-        return SKTexture(image: drawFace(faceID: faceID))
+        return drawFace(faceID: faceID)
     }
 
-    private static func drawBody(selected: Bool) -> UIImage {
-        let size = canvasSize
+    /// Ivory top with the face art composited, cropped to the tile body.
+    static func topImage(faceID: String) -> UIImage {
+        if let cached = topCache[faceID] { return cached }
+        let face = faceImage(faceID: faceID)
+        let size = bodyInset.size
         let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { context in
-            let rect = bodyInset
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 72)
-            let colors = selected
-                ? [UIColor(red: 1, green: 0.96, blue: 0.82, alpha: 1).cgColor, UIColor(red: 0.93, green: 0.82, blue: 0.55, alpha: 1).cgColor]
-                : [UIColor(red: 0.99, green: 0.97, blue: 0.93, alpha: 1).cgColor, UIColor(red: 0.90, green: 0.84, blue: 0.74, alpha: 1).cgColor]
-            context.cgContext.saveGState()
-            path.addClip()
-            let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors as CFArray, locations: [0, 1])!
-            context.cgContext.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: size.height), options: [])
-            context.cgContext.restoreGState()
-
-            UIColor(red: 0.55, green: 0.42, blue: 0.28, alpha: 0.9).setStroke()
-            path.lineWidth = 8
-            path.stroke()
+        let image = renderer.image { _ in
+            UIColor(red: 0.918, green: 0.882, blue: 0.828, alpha: 1).setFill()
+            UIRectFill(CGRect(origin: .zero, size: size))
+            face.draw(in: CGRect(x: -bodyInset.minX, y: -bodyInset.minY, width: canvasSize.width, height: canvasSize.height))
         }
-    }
-
-    private static func drawShadow() -> UIImage {
-        let size = canvasSize
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { _ in
-            UIColor.black.withAlphaComponent(168.0 / 255.0).setFill()
-            UIBezierPath(roundedRect: bodyInset.offsetBy(dx: 10, dy: 28), cornerRadius: 72).fill()
-        }
-    }
-
-    private static func drawHighlight() -> UIImage {
-        let size = canvasSize
-        let renderer = UIGraphicsImageRenderer(size: size)
-        return renderer.image { _ in
-            let path = UIBezierPath(roundedRect: bodyInset.insetBy(dx: 10, dy: 10), cornerRadius: 64)
-            UIColor(red: 1, green: 0.86, blue: 0.42, alpha: 0.95).setStroke()
-            path.lineWidth = 18
-            path.stroke()
-        }
+        topCache[faceID] = image
+        return image
     }
 
     private static func drawFace(faceID: String) -> UIImage {
@@ -88,7 +38,7 @@ enum TileArt {
             let color = faceColor(faceID)
             let paragraph = NSMutableParagraphStyle()
             paragraph.alignment = .center
-            let font = UIFont(name: "NotoSerifCJKsc-Bold", size: 168) ?? UIFont.systemFont(ofSize: 148, weight: .bold)
+            let font = UIFont.systemFont(ofSize: 148, weight: .bold)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .foregroundColor: color,

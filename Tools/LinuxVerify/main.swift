@@ -45,8 +45,9 @@ for level in LevelCatalog.campaign {
     }
 }
 
-if usedLayouts.count != LayoutCatalog.all.count {
-    fail("campaign used \(usedLayouts.count) layouts, expected \(LayoutCatalog.all.count)")
+let catalogIDs = Set(LayoutCatalog.all.map(\.id))
+if !catalogIDs.isSubset(of: usedLayouts) {
+    fail("campaign missed layouts: \(catalogIDs.subtracting(usedLayouts).sorted())")
 }
 
 var calendar = Calendar(identifier: .gregorian)

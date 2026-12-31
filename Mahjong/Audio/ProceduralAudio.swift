@@ -2,6 +2,7 @@ import AVFoundation
 import Foundation
 
 /// Short synthesized cues. No audio files are required.
+@MainActor
 final class ProceduralAudio {
     private let engine = AVAudioEngine()
     private let player = AVAudioPlayerNode()
