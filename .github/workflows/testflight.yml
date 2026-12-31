@@ -72,6 +72,17 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Verify archived build number
+        run: |
+          set -euo pipefail
+          PLIST="$(find build/Mahjong.xcarchive/Products/Applications -maxdepth 2 -name Info.plist | head -n 1)"
+          V="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "${PLIST}")"
+          echo "Archived CFBundleVersion=${V}"
+          if [[ "${V}" != "${{ steps.build.outputs.build_number }}" ]]; then
+            /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ steps.build.outputs.build_number }}" "${PLIST}"
+            echo "Patched CFBundleVersion to ${{ steps.build.outputs.build_number }}"
+          fi
+
       - name: Write App Store Connect API key
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
@@ -151,7 +162,11 @@ jobs:
               --type ios \
               --file "${IPA}" \
               --apiKey "${ASC_KEY_ID}" \
-              --apiIssuer "${ASC_ISSUER_ID}"
+              --apiIssuer "${ASC_ISSUER_ID}" 2>&1 | tee "${RUNNER_TEMP}/upload.log"
+            if grep -q "ERROR:" "${RUNNER_TEMP}/upload.log"; then
+              echo "Upload failed."
+              exit 1
+            fi
           else
             xcrun iTMSTransporter -m upload \
               -assetFile "${IPA}" \
